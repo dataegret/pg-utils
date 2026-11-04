@@ -19,12 +19,14 @@ my $CONN;
 
 my $pg_version = `$PSQL $CONN -c "SELECT (setting::numeric/10000)::int FROM pg_settings WHERE name='server_version_num'" 2>&1`;
 if ( $? ) { Abort("Failed to check PostgreSQL version of \"$MASTER\"", $pg_version); }
+$pg_version = StripNotices($pg_version);
 
 my $lsn_current = $pg_version < 10 ? "pg_current_xlog_location()" : "pg_current_wal_lsn()";
 my $lsn_received = $pg_version < 10 ? "greatest(pg_last_xlog_receive_location(), pg_last_xlog_replay_location())" : "greatest(pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn())";
 
 my $master_pos = `$PSQL $CONN -c 'SELECT CASE WHEN pg_is_in_recovery() THEN $lsn_received ELSE $lsn_current END' 2>&1`;
 if ( $? ) { Abort("Failed to get WAL position of \"$MASTER\"", $master_pos); }
+$master_pos = StripNotices($master_pos);
 chomp $master_pos;
 
 my @R = split /,/, $REPLICA;
@@ -46,6 +48,7 @@ foreach my $R ( @R ) {
 
   my $replica_pos = `$PSQL $CONN -c 'SELECT CASE WHEN pg_is_in_recovery() THEN $lsn_received ELSE NULL END' 2>&1`;
   if ( $? ) { Error("Failed to get WAL position of \"$R\"", $replica_pos); next; }
+  $replica_pos = StripNotices($replica_pos);
   chomp $replica_pos;
 
   if ( length($replica_pos) ) {
@@ -115,6 +118,16 @@ sub GetConn
   $text =~ s/^\[([^]]*)\]$/$1/ if ( $text =~ /^\[[^]]*\]$/ );
 
   return ("-h $text".(length($port // '') ? " -p $port" : ""), $text);
+}
+
+sub StripNotices
+{
+  my $text = shift;
+
+  # psql's stderr is captured too, so drop server messages such as the
+  # collation version mismatch warning sent on every new connection
+  $text =~ s/^(?:WARNING|NOTICE|DETAIL|HINT):.*\n?//mg;
+  return $text;
 }
 
 sub GetNumOffset
